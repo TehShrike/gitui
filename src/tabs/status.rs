@@ -551,6 +551,32 @@ impl Status {
 		Ok(())
 	}
 
+	/// Takes the edit key from the file lists if the diff of the
+	/// selected file is there to say where its first change is, which
+	/// is where the editor then opens it. Returns whether it did.
+	fn edits_selected_file_at_first_change(
+		&self,
+		ev: &Event,
+	) -> bool {
+		let Event::Key(key) = ev else { return false };
+
+		let diff_is_of_selected_file = || {
+			self.selected_path().is_some_and(|selected| {
+				selected == self.diff.current()
+			})
+		};
+
+		if key_match(key, self.key_config.keys.edit_file)
+			&& !self.is_focus_on_diff()
+			&& diff_is_of_selected_file()
+		{
+			self.diff.edit_file_at_first_change();
+			true
+		} else {
+			false
+		}
+	}
+
 	///
 	pub fn update_diff(&mut self) -> Result<()> {
 		if let Some((path, is_stage)) = self.selected_path() {
@@ -914,6 +940,10 @@ impl Component for Status {
 		ev: &crossterm::event::Event,
 	) -> Result<EventState> {
 		if self.visible {
+			if self.edits_selected_file_at_first_change(ev) {
+				return Ok(EventState::Consumed);
+			}
+
 			if event_pump(ev, self.components_mut().as_mut_slice())?
 				.is_consumed()
 			{

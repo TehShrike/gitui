@@ -318,12 +318,55 @@ impl DiffComponent {
 			},
 		)
 	}
-	/// Line of the working tree file that the cursor is on. A deleted
-	/// line or a hunk header has no line of its own there, so the nearest
-	/// line of the hunk that does stands in, preferring one below.
+	/// Opens the file that the diff is of in the editor, at `line` if
+	/// there is one.
+	fn edit_file(&self, line: Option<u32>) {
+		// a file of an old commit may be gone by now, and the editor
+		// would make a new file of that name
+		if self.is_immutable && !self.file_is_in_workdir() {
+			self.queue.push(InternalEvent::ShowErrorMsg(format!(
+				"{} is not in the working tree",
+				self.current.path
+			)));
+		} else {
+			self.queue.push(InternalEvent::OpenExternalEditor(Some(
+				(self.current.path.clone(), line),
+			)));
+		}
+	}
+	/// Opens the file that the diff is of in the editor, at its first
+	/// changed line. This is for the file list beside the diff, which
+	/// has no line to open the file at.
+	pub fn edit_file_at_first_change(&self) {
+		self.edit_file(self.first_changed_file_line());
+	}
+	/// line of the working tree file that the first change is on
+	fn first_changed_file_line(&self) -> Option<u32> {
+		let first_change = self
+			.diff
+			.as_ref()?
+			.hunks
+			.iter()
+			.flat_map(|hunk| hunk.lines.iter())
+			.position(|line| {
+				matches!(
+					line.line_type,
+					DiffLineType::Add | DiffLineType::Delete
+				)
+			})?;
+
+		self.file_line_at(first_change)
+	}
+	/// line of the working tree file that the cursor is on
 	fn cursor_file_line(&self) -> Option<u32> {
+		self.file_line_at(self.selection.get_end())
+	}
+	/// Line of the working tree file that line `cursor` of the diff is
+	/// on. A deleted line or a hunk header has no line of its own there,
+	/// so the nearest line of the hunk that does stands in, preferring
+	/// one below.
+	fn file_line_at(&self, cursor: usize) -> Option<u32> {
 		let diff = self.diff.as_ref()?;
-		let cursor = self.selection.get_end();
 		let hunk_index = Self::find_selected_hunk(diff, cursor)?;
 		let lines_above: usize = diff.hunks[..hunk_index]
 			.iter()
@@ -1273,26 +1316,7 @@ impl Component for DiffComponent {
 				} else if key_match(e, self.key_config.keys.edit_file)
 					&& self.can_edit_file()
 				{
-					// a file of an old commit may be gone by now, and
-					// the editor would make a new file of that name
-					if self.is_immutable && !self.file_is_in_workdir()
-					{
-						self.queue.push(InternalEvent::ShowErrorMsg(
-							format!(
-								"{} is not in the working tree",
-								self.current.path
-							),
-						));
-					} else {
-						self.queue.push(
-							InternalEvent::OpenExternalEditor(Some(
-								(
-									self.current.path.clone(),
-									self.cursor_file_line(),
-								),
-							)),
-						);
-					}
+					self.edit_file(self.cursor_file_line());
 					Ok(EventState::Consumed)
 				} else if key_match(
 					e,
@@ -1601,6 +1625,54 @@ mod tests {
 		// the header and the deleted line take the line below them
 		assert_eq!(opened_line(0), Some(17));
 		assert_eq!(opened_line(2), Some(18));
+	}
+
+	#[test]
+	fn diff_component_opens_editor_at_the_first_changed_line() {
+		let changed = |line_type, old, new| DiffLine {
+			line_type,
+			..line(old, new)
+		};
+		let opened_line = |lines: Vec<DiffLine>| {
+			let env = Environment::test_env();
+			let mut diff = DiffComponent::new(&env, false);
+			diff.update(
+				"src/main.rs".into(),
+				false,
+				file_diff(lines),
+			);
+			diff.edit_file_at_first_change();
+			match env.queue.pop() {
+				Some(InternalEvent::OpenExternalEditor(Some((
+					_,
+					line,
+				)))) => line,
+				_ => panic!("editor was not opened"),
+			}
+		};
+
+		assert_eq!(
+			opened_line(vec![
+				line(None, None), // hunk header
+				line(Some(17), Some(17)),
+				changed(DiffLineType::Add, None, Some(18)),
+				changed(DiffLineType::Add, None, Some(19)),
+				line(Some(18), Some(20)),
+			]),
+			Some(18)
+		);
+		// a deleted line takes the line below it
+		assert_eq!(
+			opened_line(vec![
+				line(None, None), // hunk header
+				line(Some(17), Some(17)),
+				changed(DiffLineType::Delete, Some(18), None),
+				line(Some(19), Some(18)),
+			]),
+			Some(18)
+		);
+		// nothing to go by, as with a binary file
+		assert_eq!(opened_line(Vec::new()), None);
 	}
 
 	#[test]

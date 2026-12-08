@@ -116,6 +116,10 @@ impl Component for CompareCommitsPopup {
 
 	fn event(&mut self, ev: &Event) -> Result<EventState> {
 		if self.is_visible() {
+			if self.edits_selected_file_at_first_change(ev) {
+				return Ok(EventState::Consumed);
+			}
+
 			if event_pump(ev, self.components_mut().as_mut_slice())?
 				.is_consumed()
 			{
@@ -297,6 +301,32 @@ impl CompareCommitsPopup {
 	}
 
 	/// called when any tree component changed selection
+	/// Takes the edit key from the file list if the diff of the
+	/// selected file is there to say where its first change is, which
+	/// is where the editor then opens it. Returns whether it did.
+	fn edits_selected_file_at_first_change(
+		&self,
+		ev: &Event,
+	) -> bool {
+		let Event::Key(key) = ev else { return false };
+
+		let diff_is_of_selected_file = || {
+			self.details.files().selection_file().is_some_and(
+				|selected| selected.path == self.diff.current().0,
+			)
+		};
+
+		if key_match(key, self.key_config.keys.edit_file)
+			&& self.details.files().focused()
+			&& diff_is_of_selected_file()
+		{
+			self.diff.edit_file_at_first_change();
+			true
+		} else {
+			false
+		}
+	}
+
 	pub fn update_diff(&mut self) -> Result<()> {
 		if self.is_visible() {
 			if let Some(ids) = self.get_ids() {
