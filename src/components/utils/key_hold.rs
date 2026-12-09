@@ -1,20 +1,22 @@
 use std::time::{Duration, Instant};
 
-/// Longest wait between a press and the first auto-repeat that follows
-/// it. Must exceed the OS initial key-repeat delay, and stay below
-/// `HOLD_ACCELERATE_AFTER` so that two separate presses never speed up.
+/// A press that follows the previous one by less than this may be the
+/// first auto-repeat of a hold. Must exceed the OS initial key-repeat
+/// delay, and must not exceed `HOLD_ACCELERATE_AFTER` so that two
+/// separate presses never speed up.
 const HOLD_START_GAP: Duration = Duration::from_millis(500);
 /// Longest gap between presses once auto-repeat is running. Must exceed
 /// the OS key-repeat interval. A press after a longer gap is a new
 /// press, so this is also how soon a released hold is forgotten.
 const HOLD_REPEAT_GAP: Duration = Duration::from_millis(150);
-/// How long a key has to be held before movement speeds up.
-const HOLD_ACCELERATE_AFTER: Duration = Duration::from_millis(800);
+/// How long a key has to be held before movement speeds up. This is the
+/// shortest it can be: any sooner and two separate presses would count.
+const HOLD_ACCELERATE_AFTER: Duration = HOLD_START_GAP;
 /// Lines moved per press once the key has been held long enough.
 const HOLD_STEP: usize = 2;
 
 const _: () = assert!(
-	HOLD_START_GAP.as_millis() < HOLD_ACCELERATE_AFTER.as_millis()
+	HOLD_START_GAP.as_millis() <= HOLD_ACCELERATE_AFTER.as_millis()
 );
 
 /// Detects a key being held down from the stream of auto-repeat presses
@@ -52,7 +54,7 @@ impl<T: PartialEq + Copy> KeyHold<T> {
 			Some(gap) if gap <= HOLD_REPEAT_GAP => {}
 			// could be the wait before the first auto-repeat, in which
 			// case the hold began with the previous press
-			Some(gap) if gap <= HOLD_START_GAP => {
+			Some(gap) if gap < HOLD_START_GAP => {
 				self.hold_start = self.last_press;
 			}
 			_ => {
@@ -140,16 +142,21 @@ mod tests {
 	) -> Vec<(u64, usize)> {
 		steps
 			.iter()
-			.map(|&(held, _)| (held, if held >= 800 { 2 } else { 1 }))
+			.map(|&(held, _)| {
+				let fast = u128::from(held)
+					>= HOLD_ACCELERATE_AFTER.as_millis();
+				(held, if fast { HOLD_STEP } else { 1 })
+			})
 			.collect()
 	}
 
 	#[test]
-	fn test_hold_speeds_up_after_800ms() {
+	fn test_hold_speeds_up_once_held_long_enough() {
 		let mut keyboard = Keyboard::new();
 		let steps = keyboard.hold('j', 0, 2000);
 
 		assert_eq!(steps, expected_while_held(&steps));
+		assert_eq!(steps.first().map(|&(_, step)| step), Some(1));
 		assert_eq!(steps.last().map(|&(_, step)| step), Some(2));
 	}
 
